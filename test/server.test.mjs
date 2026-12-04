@@ -47,6 +47,10 @@ test('club registration isolates stores, protects routes and shares only publish
   const session = await register.json();
   assert.equal(session.user.role, 'owner');
   assert.equal((await fetch(`${base}/api/store`)).status, 401);
+  for (let request = 0; request < 35; request += 1) {
+    const response = await fetch(`${base}/api/store`, { headers: { cookie: ownerCookie } });
+    assert.equal(response.status, 200, 'normal sync traffic should not consume the authentication rate limit');
+  }
 
   const invite = await fetch(`${base}/api/club/invite`, { method: 'POST', headers: { cookie: ownerCookie, 'content-type': 'application/json' }, body: '{}' });
   assert.equal(invite.status, 201);

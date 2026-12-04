@@ -57,14 +57,17 @@ function allowRequest(request, response) {
   return true;
 }
 
-function limited(request, response) {
-  const address = request.socket.remoteAddress || 'unknown';
+function limited(request, response, path) {
+  const authRoute = ['/api/auth/login', '/api/auth/register', '/api/auth/join'].includes(path);
+  if (!authRoute) return false;
+  const address = `${request.socket.remoteAddress || 'unknown'}:${path}`;
+  const limit = 30;
   const now = Date.now();
   const record = rateLimits.get(address) || { start: now, count: 0 };
   if (now - record.start > 60_000) { record.start = now; record.count = 0; }
   record.count += 1;
   rateLimits.set(address, record);
-  if (record.count <= 30) return false;
+  if (record.count <= limit) return false;
   send(response, 429, { error: 'Trop de requêtes. Réessayez dans une minute.' });
   return true;
 }
@@ -99,9 +102,9 @@ function validEmail(value) {
 
 async function handleApi(request, response, url) {
   if (!allowRequest(request, response)) return;
-  if (limited(request, response)) return;
   const method = request.method;
   const path = url.pathname;
+  if (limited(request, response, path)) return;
   if (method === 'GET' && path === '/api/health') return send(response, 200, { status: 'ok' });
 
   if (method === 'POST' && path === '/api/auth/register') {
