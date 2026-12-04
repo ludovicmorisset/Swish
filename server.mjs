@@ -269,7 +269,7 @@ const server = createServer(async (request, response) => {
   try {
     const stat = await fs.stat(file);
     if (!stat.isFile()) throw new Error('not a file');
-    response.writeHead(200, { 'content-type': mimeTypes[extname(file)] || 'application/octet-stream', 'cache-control': extname(file) === '.html' ? 'no-cache' : 'public, max-age=3600' });
+    response.writeHead(200, { 'content-type': mimeTypes[extname(file)] || 'application/octet-stream', 'cache-control': extname(file) === '.html' || pathname === '/sw.js' ? 'no-cache' : 'public, max-age=3600' });
     if (request.method === 'HEAD') return response.end();
     createReadStream(file).pipe(response);
   } catch { response.writeHead(404); response.end('Not found'); }

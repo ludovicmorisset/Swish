@@ -5,7 +5,7 @@
 1. Installez Docker Engine et Docker Compose sur un VPS ou un serveur du club.
 2. Clonez le dépôt, puis configurez le nom de domaine dans Nginx Proxy Manager avec le conteneur `swish` et le port `8080`.
 3. Sur un domaine HTTPS, lancez `docker compose up -d --build`.
-4. Ouvrez **Administration → Créer un espace club** pour créer l’espace du club. Les données de concours sont ensuite synchronisées entre les appareils connectés à cet espace.
+4. Ouvrez **Administration → Créer un espace club** pour créer l’espace du club. Si la page se comporte différemment d’un appareil à l’autre après une mise à jour, rechargez-la complètement ou videz le cache du navigateur ; la page utilise un cache hors ligne mis à jour avec les versions de l’application. Les données de concours sont ensuite synchronisées entre les appareils connectés à cet espace.
 5. Depuis l’espace propriétaire, générez un code d’invitation pour chaque membre. Les invitations sont à usage unique et expirent après sept jours.
 6. Personnalisez le nom, l’accroche, la couleur et le logo du club. Un logo de 512 Ko maximum est accepté.
 7. Créez un concours, choisissez sa catégorie et son format, puis utilisez **Affichage public** lors de l’événement.
