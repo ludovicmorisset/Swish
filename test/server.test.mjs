@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -73,4 +73,118 @@ test('club registration isolates stores, protects routes and shares only publish
   assert.equal(invalidData.status, 400);
   const memberBranding = await fetch(`${base}/api/club/branding`, { method: 'PUT', headers: { cookie: memberCookie, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Intrusion' }) });
   assert.equal(memberBranding.status, 403);
+});
+
+test('contest organizers get isolated, password-protected access to one contest', async t => {
+  const server = await startServer();
+  t.after(() => stopServer(server));
+  const { base, dataDir } = server;
+  const register = await fetch(`${base}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ clubName: 'Club Organisateur', email: 'organizer-owner@example.test', password: 'owner-secure-passphrase' })
+  });
+  assert.equal(register.status, 201);
+  const ownerCookie = cookieFrom(register);
+  const contests = [
+    { id: 'contest-one', name: 'Finale', category: 'U18', contestFormat: '5-racks-25-shots', duration: 60, remaining: 0, activeStation: 0, players: [], winnerId: null, tieBreakers: [] },
+    { id: 'contest-two', name: 'Qualifications', category: 'U16', contestFormat: '5-racks-25-shots', duration: 60, remaining: 0, activeStation: 0, players: [], winnerId: null, tieBreakers: [] }
+  ];
+  const saved = await fetch(`${base}/api/store`, {
+    method: 'PUT',
+    headers: { cookie: ownerCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ contests, activeContestId: 'contest-two' })
+  });
+  assert.equal(saved.status, 200);
+
+  const noAuth = await fetch(`${base}/api/club/contest-organizer`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ contestId: 'contest-one', password: 'an-organizer-password' })
+  });
+  assert.equal(noAuth.status, 401);
+  const invalidPassword = await fetch(`${base}/api/club/contest-organizer`, {
+    method: 'POST', headers: { cookie: ownerCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ contestId: 'contest-one', password: 'short' })
+  });
+  assert.equal(invalidPassword.status, 400);
+  const invalidContest = await fetch(`${base}/api/club/contest-organizer`, {
+    method: 'POST', headers: { cookie: ownerCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ contestId: 'missing', password: 'an-organizer-password' })
+  });
+  assert.equal(invalidContest.status, 404);
+
+  const password = 'dedicated-organizer-passphrase';
+  const createLink = () => fetch(`${base}/api/club/contest-organizer`, {
+    method: 'POST', headers: { cookie: ownerCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ contestId: 'contest-one', password })
+  });
+  const generated = await createLink();
+  assert.equal(generated.status, 201);
+  const { token } = await generated.json();
+  assert.ok(token);
+  const metadata = JSON.parse(await readFile(join(dataDir, 'organizers.json'), 'utf8'));
+  assert.equal(metadata.length, 1);
+  assert.notEqual(metadata[0].tokenHash, token);
+  assert.notEqual(metadata[0].hash, password);
+  assert.equal(metadata[0].contestId, 'contest-one');
+
+  const wrongPassword = await fetch(`${base}/api/organizer/login`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token, password: 'incorrect-organizer-password' })
+  });
+  assert.equal(wrongPassword.status, 401);
+  const wrongToken = await fetch(`${base}/api/organizer/login`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token: 'not-a-valid-token', password })
+  });
+  assert.equal(wrongToken.status, 401);
+
+  const login = await fetch(`${base}/api/organizer/login`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token, password })
+  });
+  assert.equal(login.status, 200);
+  const organizerCookie = cookieFrom(login);
+  assert.match(login.headers.get('set-cookie'), /HttpOnly/);
+  assert.match(login.headers.get('set-cookie'), /SameSite=Strict/);
+  assert.match(login.headers.get('set-cookie'), /swish_organizer=/);
+  assert.equal((await fetch(`${base}/api/organizer/store`)).status, 401);
+  assert.equal((await fetch(`${base}/api/store`, { headers: { cookie: organizerCookie } })).status, 401);
+
+  const isolated = await fetch(`${base}/api/organizer/store`, { headers: { cookie: organizerCookie } });
+  assert.equal(isolated.status, 200);
+  const isolatedStore = await isolated.json();
+  assert.deepEqual(isolatedStore.contests.map(contest => contest.id), ['contest-one']);
+  assert.equal(isolatedStore.activeContestId, 'contest-one');
+
+  const changedContest = { ...contests[0], name: 'Finale mise à jour', duration: 90, remaining: 60 };
+  const crossContest = await fetch(`${base}/api/organizer/store`, {
+    method: 'PUT', headers: { cookie: organizerCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ contests: [changedContest, contests[1]], activeContestId: 'contest-one' })
+  });
+  assert.equal(crossContest.status, 400);
+  const changed = await fetch(`${base}/api/organizer/store`, {
+    method: 'PUT', headers: { cookie: organizerCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ contests: [changedContest], activeContestId: 'contest-one' })
+  });
+  assert.equal(changed.status, 200);
+  const ownerStore = await (await fetch(`${base}/api/store`, { headers: { cookie: ownerCookie } })).json();
+  assert.equal(ownerStore.contests.find(contest => contest.id === 'contest-one').name, 'Finale');
+  assert.equal(ownerStore.contests.find(contest => contest.id === 'contest-one').duration, 90);
+  assert.equal(ownerStore.contests.find(contest => contest.id === 'contest-two').name, 'Qualifications');
+
+  const replacement = await createLink();
+  assert.equal(replacement.status, 201);
+  const replacementToken = (await replacement.json()).token;
+  const staleLogin = await fetch(`${base}/api/organizer/login`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token, password })
+  });
+  assert.equal(staleLogin.status, 401);
+  assert.equal((await fetch(`${base}/api/organizer/store`, { headers: { cookie: organizerCookie } })).status, 401);
+  const replacementLogin = await fetch(`${base}/api/organizer/login`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token: replacementToken, password })
+  });
+  assert.equal(replacementLogin.status, 200);
 });

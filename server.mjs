@@ -11,7 +11,9 @@ const root = fileURLToPath(new URL('.', import.meta.url));
 const publicRoot = resolve(root);
 const dataRoot = resolve(process.env.DATA_DIR || resolve(root, 'data'));
 const registryPath = resolve(dataRoot, 'registry.json');
+const organizersPath = resolve(dataRoot, 'organizers.json');
 const sessions = new Map();
+const organizerSessions = new Map();
 const mimeTypes = { '.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json; charset=utf-8' };
 const rateLimits = new Map();
 
@@ -29,6 +31,10 @@ async function writeJson(path, value) {
 
 async function getRegistry() {
   return readJson(registryPath, { users: [], clubs: [] });
+}
+
+async function getOrganizers() {
+  return readJson(organizersPath, []);
 }
 
 function send(response, status, value, headers = {}) {
@@ -58,7 +64,7 @@ function allowRequest(request, response) {
 }
 
 function limited(request, response, path) {
-  const authRoute = ['/api/auth/login', '/api/auth/register', '/api/auth/join'].includes(path);
+  const authRoute = ['/api/auth/login', '/api/auth/register', '/api/auth/join', '/api/organizer/login'].includes(path);
   if (!authRoute) return false;
   const address = `${request.socket.remoteAddress || 'unknown'}:${path}`;
   const limit = 30;
@@ -82,6 +88,18 @@ function sessionFor(request) {
   const session = token && sessions.get(token);
   if (!session || session.expiresAt < Date.now()) { if (token) sessions.delete(token); return null; }
   return { ...session, token };
+}
+
+function organizerSessionFor(request) {
+  const token = request.headers.cookie?.split(';').map(item => item.trim()).find(item => item.startsWith('swish_organizer='))?.slice('swish_organizer='.length);
+  const session = token && organizerSessions.get(token);
+  if (!session || session.expiresAt < Date.now()) { if (token) organizerSessions.delete(token); return null; }
+  return { ...session, token };
+}
+
+function organizerCookie(token, maxAge = 60 * 60 * 24 * 14) {
+  const secure = process.env.COOKIE_SECURE === 'false' ? '' : '; Secure';
+  return `swish_organizer=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`;
 }
 
 async function hashPassword(password, salt = randomBytes(16).toString('hex')) {
@@ -138,6 +156,56 @@ async function handleApi(request, response, url) {
     return send(response, 200, { user: { email, role: user.role }, club: { id: club.id, name: club.name, tagline: club.tagline || '', color: club.color || '#347a58', logo: club.logo || null } }, { 'set-cookie': cookie(token) });
   }
 
+  if (method === 'POST' && path === '/api/organizer/login') {
+    const input = await body(request);
+    const token = String(input.token || '');
+    const password = String(input.password || '');
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const organizer = (await getOrganizers()).find(item => item.tokenHash === tokenHash);
+    if (!organizer || password.length > 1024 || !await verifyPassword(password, organizer)) return send(response, 401, { error: 'Lien ou mot de passe incorrect.' });
+    const sessionToken = randomBytes(32).toString('hex');
+    organizerSessions.set(sessionToken, { clubId: organizer.clubId, contestId: organizer.contestId, tokenHash: organizer.tokenHash, expiresAt: Date.now() + 14 * 86400_000 });
+    return send(response, 200, { ok: true }, { 'set-cookie': organizerCookie(sessionToken) });
+  }
+
+  const organizerSession = organizerSessionFor(request);
+  if (method === 'GET' && path === '/api/organizer/store') {
+    if (!organizerSession) return send(response, 401, { error: 'Connexion organisateur requise.' });
+    const activeCredential = (await getOrganizers()).find(item => item.clubId === organizerSession.clubId && item.contestId === organizerSession.contestId);
+    if (!activeCredential || organizerSession.tokenHash !== activeCredential.tokenHash) return send(response, 401, { error: 'Cet accès organisateur a été révoqué.' });
+    const store = await readJson(resolve(dataRoot, `${organizerSession.clubId}.json`), { contests: [], activeContestId: null });
+    const contest = store.contests.find(item => item.id === organizerSession.contestId);
+    if (!contest) return send(response, 404, { error: 'Concours introuvable.' });
+    return send(response, 200, { contests: [contest], activeContestId: contest.id });
+  }
+  if (method === 'PUT' && path === '/api/organizer/store') {
+    if (!organizerSession) return send(response, 401, { error: 'Connexion organisateur requise.' });
+    const activeCredential = (await getOrganizers()).find(item => item.clubId === organizerSession.clubId && item.contestId === organizerSession.contestId);
+    if (!activeCredential || organizerSession.tokenHash !== activeCredential.tokenHash) return send(response, 401, { error: 'Cet accès organisateur a été révoqué.' });
+    const input = await body(request);
+    try {
+      const submitted = validateStore(input);
+      if (submitted.contests.length !== 1 || submitted.contests[0].id !== organizerSession.contestId) {
+        return send(response, 400, { error: 'Seul le concours attribué peut être modifié.' });
+      }
+      const storePath = resolve(dataRoot, `${organizerSession.clubId}.json`);
+      const store = await readJson(storePath, { contests: [], activeContestId: null });
+      const contestIndex = store.contests.findIndex(item => item.id === organizerSession.contestId);
+      if (contestIndex < 0) return send(response, 404, { error: 'Concours introuvable.' });
+      const existingContest = store.contests[contestIndex];
+      store.contests[contestIndex] = {
+        ...submitted.contests[0],
+        id: existingContest.id,
+        name: existingContest.name,
+        category: existingContest.category,
+        contestFormat: existingContest.contestFormat,
+        createdAt: existingContest.createdAt
+      };
+      await writeJson(storePath, store);
+      return send(response, 200, { ok: true, savedAt: new Date().toISOString() });
+    } catch (error) { return send(response, 400, { error: error.message || 'Données invalides.' }); }
+  }
+
   const session = sessionFor(request);
   const publicMatch = path.match(/^\/api\/public\/([A-Za-z0-9_-]{20,80})$/);
   if (method === 'GET' && publicMatch) {
@@ -181,6 +249,29 @@ async function handleApi(request, response, url) {
     return send(response, 200, { ok: true }, { 'set-cookie': cookie('', 0) });
   }
   if (!session) return send(response, 401, { error: 'Connectez-vous à l’espace de votre club pour synchroniser les données.' });
+
+  if (method === 'POST' && path === '/api/club/contest-organizer') {
+    const input = await body(request);
+    const contestId = String(input.contestId || '');
+    const password = String(input.password || '');
+    const registry = await getRegistry();
+    const user = registry.users.find(item => item.id === session.userId);
+    if (user?.role !== 'owner') return send(response, 403, { error: 'Réservé au responsable du club.' });
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(contestId) || password.length < 12) return send(response, 400, { error: 'Indiquez un concours valide et un mot de passe de 12 caractères minimum.' });
+    const store = await readJson(resolve(dataRoot, `${session.clubId}.json`), { contests: [], activeContestId: null });
+    if (!store.contests.some(contest => contest.id === contestId)) return send(response, 404, { error: 'Concours introuvable.' });
+    const token = randomBytes(32).toString('base64url');
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const credentials = await hashPassword(password);
+    const organizers = await getOrganizers();
+    const updated = organizers.filter(item => item.clubId !== session.clubId || item.contestId !== contestId);
+    updated.push({ clubId: session.clubId, contestId, tokenHash, ...credentials });
+    await writeJson(organizersPath, updated);
+    for (const [sessionToken, organizerSession] of organizerSessions) {
+      if (organizerSession.clubId === session.clubId && organizerSession.contestId === contestId) organizerSessions.delete(sessionToken);
+    }
+    return send(response, 201, { token });
+  }
 
   if (method === 'GET' && path === '/api/store') {
     const store = await readJson(resolve(dataRoot, `${session.clubId}.json`), { contests: [], activeContestId: null });
