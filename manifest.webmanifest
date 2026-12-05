@@ -3,7 +3,7 @@
   "short_name": "Swish",
   "description": "Gestion de concours de tirs au basketball pour les clubs.",
   "lang": "fr",
-  "start_url": "/",
+  "start_url": "/app.html?connexion=1",
   "display": "standalone",
   "background_color": "#f5f4ef",
   "theme_color": "#f5f4ef",

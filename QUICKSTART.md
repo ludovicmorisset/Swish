@@ -13,7 +13,7 @@
 
 ## Démonstration
 
-La démonstration contient uniquement des données fictives et se lance avec `https://votre-domaine/?demo=1`. Les modifications de démonstration restent dans le navigateur de démonstration et ne sont jamais envoyées vers un compte club.
+La page d’accueil propose **Présentation**, qui ouvre la démonstration interactive à `https://votre-domaine/app.html?demo=1`, et **Connexion**, qui ouvre directement l’écran de connexion. La démonstration contient uniquement des données fictives et ses modifications restent dans le navigateur de démonstration, sans être envoyées vers un compte club.
 
 ## Accès hors ligne
 

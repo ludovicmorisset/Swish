@@ -1,5 +1,5 @@
-const cacheName = 'swish-shell-v4';
-const assets = ['/', '/index.html', '/manifest.webmanifest', '/src/domain.mjs', '/src/icon-192.png', '/src/icon-512.png', '/src/icon.svg'];
+const cacheName = 'swish-shell-v5';
+const assets = ['/', '/index.html', '/app.html', '/manifest.webmanifest', '/src/domain.mjs', '/src/demo.mjs', '/src/swish_background.jpeg', '/src/icon-192.png', '/src/icon-512.png', '/src/icon.svg'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(assets)).then(() => self.skipWaiting()));
@@ -15,10 +15,15 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
   if (request.mode === 'navigate') {
     event.respondWith(fetch(request).then(response => {
-      const copy = response.clone();
-      caches.open(cacheName).then(cache => cache.put('/index.html', copy));
+      if (response.ok) {
+        const copy = response.clone();
+        caches.open(cacheName).then(cache => cache.put(url.pathname === '/' ? '/' : url.pathname, copy));
+      }
       return response;
-    }).catch(() => caches.match('/index.html')));
+    }).catch(async () => {
+      const cached = await caches.match(url.pathname === '/' ? '/' : url.pathname);
+      return cached || caches.match('/');
+    }));
     return;
   }
   event.respondWith(caches.match(request).then(cached => cached || fetch(request).then(response => {

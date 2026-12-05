@@ -23,7 +23,7 @@ const mailTransport = process.env.SMTP_HOST ? nodemailer.createTransport({
 const verificationFrom = process.env.SMTP_FROM || process.env.SMTP_USER;
 const sessions = new Map();
 const organizerSessions = new Map();
-const mimeTypes = { '.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json; charset=utf-8' };
+const mimeTypes = { '.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json; charset=utf-8' };
 const rateLimits = new Map();
 
 await fs.mkdir(dataRoot, { recursive: true });
@@ -416,7 +416,12 @@ const server = createServer(async (request, response) => {
   if (request.method !== 'GET' && request.method !== 'HEAD') return send(response, 405, { error: 'Méthode refusée.' });
   let pathname;
   try { pathname = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname); } catch { response.writeHead(400); return response.end(); }
-  if (!['/index.html', '/manifest.webmanifest', '/sw.js', '/public.html', '/privacy.html'].includes(pathname) && !pathname.startsWith('/src/')) { response.writeHead(404); return response.end('Not found'); }
+  if (url.pathname === '/app.html' && url.searchParams.get('connexion') === '1') {
+    response.writeHead(302, { location: '/app.html#connexion', 'cache-control': 'no-store' });
+    return response.end();
+  }
+  if (url.pathname === '/' && url.searchParams.has('organizer')) pathname = '/app.html';
+  if (!['/index.html', '/app.html', '/manifest.webmanifest', '/sw.js', '/public.html', '/privacy.html'].includes(pathname) && !pathname.startsWith('/src/')) { response.writeHead(404); return response.end('Not found'); }
   const file = resolve(publicRoot, `.${pathname}`);
   const allowedRoot = pathname.startsWith('/src/') ? resolve(publicRoot, 'src') + sep : publicRoot + sep;
   if (file !== publicRoot && !file.startsWith(allowedRoot)) { response.writeHead(403); return response.end(); }
