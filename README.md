@@ -17,6 +17,8 @@ docker compose ps
 
 Dans Nginx Proxy Manager, créez un Proxy Host avec le nom de domaine souhaité, puis définissez le Forward Hostname / IP sur `swish` et le Forward Port sur `8080`. Activez le certificat SSL et Force SSL. Le port `8080` est uniquement joignable depuis le réseau Docker NPM.
 
+La création d’un espace club nécessite la validation du courriel par un code à 6 chiffres. Configurez les identifiants SMTP dans le fichier `.env` à partir de `.env.example` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`). Copiez `.env.example` vers `.env` puis remplacez les valeurs d’exemple par celles fournies par votre service de courriel. Pour un service STARTTLS typique, gardez `SMTP_PORT=587` et `SMTP_SECURE=false`; pour une connexion TLS implicite, utilisez généralement le port 465 et `SMTP_SECURE=true`. Redémarrez ensuite avec `docker compose up -d --build`. Sans SMTP configuré, la connexion et les espaces existants restent disponibles, mais les nouvelles créations d’espace club sont refusées avec un message explicite.
+
 Pour tester directement depuis le VPS, le fichier override publie `127.0.0.1:8080` :
 
 ```sh

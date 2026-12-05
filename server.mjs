@@ -1,10 +1,11 @@
 import { createServer } from 'node:http';
 import { createReadStream, promises as fs } from 'node:fs';
-import { createHash, pbkdf2 as pbkdf2Callback, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, pbkdf2 as pbkdf2Callback, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateStore } from './src/domain.mjs';
+import nodemailer from 'nodemailer';
 
 const pbkdf2 = promisify(pbkdf2Callback);
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -12,6 +13,14 @@ const publicRoot = resolve(root);
 const dataRoot = resolve(process.env.DATA_DIR || resolve(root, 'data'));
 const registryPath = resolve(dataRoot, 'registry.json');
 const organizersPath = resolve(dataRoot, 'organizers.json');
+const emailVerificationsPath = resolve(dataRoot, 'email-verifications.json');
+const mailTransport = process.env.SMTP_HOST ? nodemailer.createTransport({
+  host: process.env.SMTP_HOST,
+  port: Number(process.env.SMTP_PORT || 587),
+  secure: process.env.SMTP_SECURE === 'true',
+  auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD || '' } : undefined
+}) : null;
+const verificationFrom = process.env.SMTP_FROM || process.env.SMTP_USER;
 const sessions = new Map();
 const organizerSessions = new Map();
 const mimeTypes = { '.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json; charset=utf-8' };
@@ -35,6 +44,21 @@ async function getRegistry() {
 
 async function getOrganizers() {
   return readJson(organizersPath, []);
+}
+
+async function getEmailVerifications() {
+  return readJson(emailVerificationsPath, []);
+}
+
+async function sendVerificationCode(email, code) {
+  if (!mailTransport || !verificationFrom) throw Object.assign(new Error('La validation par courriel n’est pas configurée. Contactez l’administrateur du serveur.'), { status: 503 });
+  await mailTransport.sendMail({
+    from: verificationFrom,
+    to: email,
+    subject: 'Votre code de validation Swish',
+    text: `Votre code de validation Swish est : ${code}\n\nIl est valide pendant 15 minutes. Si vous n’avez pas demandé de création de compte, ignorez ce message.`,
+    html: `<p>Votre code de validation Swish est :</p><p style="font-size:24px;font-weight:bold;letter-spacing:4px">${code}</p><p>Il est valide pendant 15 minutes. Si vous n’avez pas demandé de création de compte, ignorez ce message.</p>`
+  });
 }
 
 function send(response, status, value, headers = {}) {
@@ -64,7 +88,7 @@ function allowRequest(request, response) {
 }
 
 function limited(request, response, path) {
-  const authRoute = ['/api/auth/login', '/api/auth/register', '/api/auth/join', '/api/organizer/login'].includes(path);
+  const authRoute = ['/api/auth/login', '/api/auth/register', '/api/auth/join', '/api/auth/verify-email', '/api/organizer/login'].includes(path);
   if (!authRoute) return false;
   const address = `${request.socket.remoteAddress || 'unknown'}:${path}`;
   const limit = 30;
@@ -133,14 +157,53 @@ async function handleApi(request, response, url) {
     if (!validEmail(email) || password.length < 12 || !clubName) return send(response, 400, { error: 'Indiquez le club, un courriel valide et un mot de passe de 12 caractères minimum.' });
     const registry = await getRegistry();
     if (registry.users.some(user => user.email === email)) return send(response, 409, { error: 'Ce courriel possède déjà un compte.' });
+    const verifications = await getEmailVerifications();
+    const verificationIndex = verifications.findIndex(item => item.email === email && item.expiresAt > Date.now());
+    const verification = verifications[verificationIndex];
+    if (!verification || verification.codeHash !== createHash('sha256').update(`${verification.salt}:${String(input.code || '')}`).digest('hex')) {
+      if (verification) {
+        verification.attempts = (verification.attempts || 0) + 1;
+        if (verification.attempts >= 5) verifications.splice(verificationIndex, 1);
+        await writeJson(emailVerificationsPath, verifications);
+      }
+      return send(response, 400, { error: 'Code de validation invalide ou expiré.' });
+    }
     const club = { id: randomUUID(), name: clubName, tagline: '', color: '#347a58', logo: null, createdAt: new Date().toISOString(), inviteHash: null };
-    const user = { id: randomUUID(), email, clubId: club.id, role: 'owner', ...(await hashPassword(password)) };
+    const user = { id: randomUUID(), email, emailVerified: true, clubId: club.id, role: 'owner', ...(await hashPassword(password)) };
     registry.clubs.push(club);
     registry.users.push(user);
     await writeJson(registryPath, registry);
+    await writeJson(emailVerificationsPath, verifications.filter(item => item.email !== email));
     const token = randomBytes(32).toString('hex');
     sessions.set(token, { userId: user.id, clubId: club.id, expiresAt: Date.now() + 14 * 86400_000 });
     return send(response, 201, { user: { email, role: user.role }, club: { id: club.id, name: club.name, tagline: club.tagline, color: club.color, logo: club.logo } }, { 'set-cookie': cookie(token) });
+  }
+
+  if (method === 'POST' && path === '/api/auth/verify-email') {
+    const input = await body(request);
+    const email = String(input.email || '').trim().toLowerCase();
+    if (!validEmail(email)) return send(response, 400, { error: 'Indiquez une adresse courriel valide.' });
+    const registry = await getRegistry();
+    if (registry.users.some(user => user.email === email)) return send(response, 409, { error: 'Ce courriel possède déjà un compte.' });
+    if ((!mailTransport || !verificationFrom) && !process.env.EMAIL_VERIFICATION_TEST_CODE) return send(response, 503, { error: 'La validation par courriel n’est pas configurée. Contactez l’administrateur du serveur.' });
+    const now = Date.now();
+    const verifications = await getEmailVerifications();
+    const recent = verifications.find(item => item.email === email && now - item.createdAt < 60_000 && item.expiresAt > now);
+    if (recent) return send(response, 429, { error: 'Un code vient d’être envoyé. Réessayez dans une minute.' });
+    const code = process.env.EMAIL_VERIFICATION_TEST_CODE || String(randomInt(0, 1_000_000)).padStart(6, '0');
+    const salt = randomBytes(16).toString('hex');
+    const codeHash = createHash('sha256').update(`${salt}:${code}`).digest('hex');
+    const pending = verifications.filter(item => item.email !== email && item.expiresAt > now);
+    pending.push({ email, codeHash, salt, attempts: 0, createdAt: now, expiresAt: now + 15 * 60_000 });
+    await writeJson(emailVerificationsPath, pending);
+    if (!process.env.EMAIL_VERIFICATION_TEST_CODE) {
+      try { await sendVerificationCode(email, code); }
+      catch (error) {
+        await writeJson(emailVerificationsPath, pending.filter(item => item.email !== email));
+        return send(response, 502, { error: 'Impossible d’envoyer le courriel de validation. Vérifiez la configuration SMTP.' });
+      }
+    }
+    return send(response, 200, { ok: true, message: 'Code envoyé. Il est valide 15 minutes.' });
   }
 
   if (method === 'POST' && path === '/api/auth/login') {

@@ -2,7 +2,9 @@ FROM node:22-alpine
 
 ENV NODE_ENV=production PORT=8080 DATA_DIR=/data
 WORKDIR /app
-COPY --chown=node:node server.mjs package.json index.html public.html privacy.html manifest.webmanifest sw.js QUICKSTART.md README.md ./
+COPY --chown=node:node package.json package-lock.json ./
+RUN npm ci --omit=dev
+COPY --chown=node:node server.mjs index.html public.html privacy.html manifest.webmanifest sw.js QUICKSTART.md README.md ./
 COPY --chown=node:node src/ ./src/
 RUN mkdir /data && chown node:node /data
 USER node

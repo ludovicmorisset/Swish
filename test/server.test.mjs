@@ -9,7 +9,7 @@ import { once } from 'node:events';
 async function startServer() {
   const dataDir = await mkdtemp(join(tmpdir(), 'swish-test-'));
   const port = 20000 + Math.floor(Math.random() * 20000);
-  const child = spawn(process.execPath, ['server.mjs'], { env: { ...process.env, PORT: String(port), DATA_DIR: dataDir, COOKIE_SECURE: 'false' }, stdio: 'ignore' });
+  const child = spawn(process.execPath, ['server.mjs'], { env: { ...process.env, PORT: String(port), DATA_DIR: dataDir, COOKIE_SECURE: 'false', EMAIL_VERIFICATION_TEST_CODE: '123456' }, stdio: 'ignore' });
   const base = `http://127.0.0.1:${port}`;
   for (let attempt = 0; attempt < 80; attempt += 1) {
     try {
@@ -37,10 +37,36 @@ test('club registration isolates stores, protects routes and shares only publish
   const server = await startServer();
   t.after(() => stopServer(server));
   const { base } = server;
+  const invalidEmail = await fetch(`${base}/api/auth/register`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ clubName: 'Club Test', email: 'not-an-email', password: 'very-secure-passphrase', code: '123456' })
+  });
+  assert.equal(invalidEmail.status, 400);
+
+  const withoutVerification = await fetch(`${base}/api/auth/register`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ clubName: 'Club Test', email: 'owner@example.test', password: 'very-secure-passphrase', code: '' })
+  });
+  assert.equal(withoutVerification.status, 400);
+  const verification = await fetch(`${base}/api/auth/verify-email`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: 'owner@example.test' })
+  });
+  assert.equal(verification.status, 200);
+  const repeatVerification = await fetch(`${base}/api/auth/verify-email`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: 'owner@example.test' })
+  });
+  assert.equal(repeatVerification.status, 429);
+  const wrongCode = await fetch(`${base}/api/auth/register`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ clubName: 'Club Test', email: 'owner@example.test', password: 'very-secure-passphrase', code: '000000' })
+  });
+  assert.equal(wrongCode.status, 400);
   const register = await fetch(`${base}/api/auth/register`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ clubName: 'Club Test', email: 'owner@example.test', password: 'very-secure-passphrase' })
+    body: JSON.stringify({ clubName: 'Club Test', email: 'owner@example.test', password: 'very-secure-passphrase', code: '123456' })
   });
   assert.equal(register.status, 201);
   const ownerCookie = cookieFrom(register);
@@ -79,10 +105,15 @@ test('contest organizers get isolated, password-protected access to one contest'
   const server = await startServer();
   t.after(() => stopServer(server));
   const { base, dataDir } = server;
+  const verification = await fetch(`${base}/api/auth/verify-email`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: 'organizer-owner@example.test' })
+  });
+  assert.equal(verification.status, 200);
   const register = await fetch(`${base}/api/auth/register`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ clubName: 'Club Organisateur', email: 'organizer-owner@example.test', password: 'owner-secure-passphrase' })
+    body: JSON.stringify({ clubName: 'Club Organisateur', email: 'organizer-owner@example.test', password: 'owner-secure-passphrase', code: '123456' })
   });
   assert.equal(register.status, 201);
   const ownerCookie = cookieFrom(register);
