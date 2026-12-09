@@ -472,7 +472,7 @@ const server = createServer(async (request, response) => {
   try { pathname = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname); } catch { response.writeHead(400); return response.end(); }
   if (pathname === '/administration') pathname = '/app.html';
   if (url.pathname === '/app.html' && url.searchParams.get('connexion') === '1') {
-    response.writeHead(302, { location: '/app.html#connexion', 'cache-control': 'no-store' });
+    response.writeHead(302, { location: '/administration', 'cache-control': 'no-store' });
     return response.end();
   }
   if (url.pathname === '/' && url.searchParams.has('organizer')) pathname = '/app.html';

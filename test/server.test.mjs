@@ -43,7 +43,7 @@ test('club registration isolates stores, protects routes and shares only publish
   const homeMarkup = await home.text();
   assert.match(homeMarkup, /Présentation <span/);
   assert.match(homeMarkup, /app\.html\?demo=1/);
-  assert.match(homeMarkup, /app\.html\?connexion=1/);
+  assert.match(homeMarkup, /href="\/administration"/);
   const adminPage = await fetch(`${base}/administration`);
   assert.equal(adminPage.status, 200);
   assert.match(await adminPage.text(), /id="admin-screen"/);
@@ -62,7 +62,7 @@ test('club registration isolates stores, protects routes and shares only publish
   assert.match(background.headers.get('content-type'), /image\/jpeg/);
   const loginEntry = await fetch(`${base}/app.html?connexion=1`, { redirect: 'manual' });
   assert.equal(loginEntry.status, 302);
-  assert.equal(loginEntry.headers.get('location'), '/app.html#connexion');
+  assert.equal(loginEntry.headers.get('location'), '/administration');
   const invalidEmail = await fetch(`${base}/api/auth/register`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ clubName: 'Club Test', email: 'not-an-email', password: 'very-secure-passphrase', code: '123456' })
