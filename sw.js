@@ -1,5 +1,5 @@
-const cacheName = 'swish-shell-v5';
-const assets = ['/', '/index.html', '/app.html', '/manifest.webmanifest', '/src/domain.mjs', '/src/demo.mjs', '/src/swish_background.jpeg', '/src/icon-192.png', '/src/icon-512.png', '/src/icon.svg'];
+const cacheName = 'swish-shell-v6';
+const assets = ['/', '/index.html', '/app.html', '/manifest.webmanifest', '/src/domain.mjs', '/src/demo.mjs', '/src/basketball.svg', '/src/swish_background.jpeg', '/src/icon-192.png', '/src/icon-512.png', '/src/icon.svg'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(assets)).then(() => self.skipWaiting()));
