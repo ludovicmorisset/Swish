@@ -88,7 +88,7 @@ function allowRequest(request, response) {
 }
 
 function limited(request, response, path) {
-  const authRoute = ['/api/auth/login', '/api/auth/register', '/api/auth/join', '/api/auth/verify-email', '/api/organizer/login'].includes(path);
+  const authRoute = ['/api/auth/login', '/api/auth/register', '/api/auth/join', '/api/auth/verify-email', '/api/auth/account/verify-email', '/api/organizer/login'].includes(path);
   if (!authRoute) return false;
   const address = `${request.socket.remoteAddress || 'unknown'}:${path}`;
   const limit = 30;
@@ -312,6 +312,60 @@ async function handleApi(request, response, url) {
     return send(response, 200, { ok: true }, { 'set-cookie': cookie('', 0) });
   }
   if (!session) return send(response, 401, { error: 'Connectez-vous à l’espace de votre club pour synchroniser les données.' });
+
+  if (method === 'POST' && path === '/api/auth/account/verify-email') {
+    const input = await body(request);
+    const email = String(input.email || '').trim().toLowerCase();
+    if (!validEmail(email)) return send(response, 400, { error: 'Indiquez une adresse courriel valide.' });
+    const registry = await getRegistry();
+    if (registry.users.some(user => user.email === email && user.id !== session.userId)) return send(response, 409, { error: 'Ce courriel possède déjà un compte.' });
+    if ((!mailTransport || !verificationFrom) && !process.env.EMAIL_VERIFICATION_TEST_CODE) return send(response, 503, { error: 'La validation par courriel n’est pas configurée. Contactez l’administrateur du serveur.' });
+    const now = Date.now();
+    const verifications = await getEmailVerifications();
+    const recent = verifications.find(item => item.email === email && now - item.createdAt < 60_000 && item.expiresAt > now);
+    if (recent) return send(response, 429, { error: 'Un code vient d’être envoyé. Réessayez dans une minute.' });
+    const code = process.env.EMAIL_VERIFICATION_TEST_CODE || String(randomInt(0, 1_000_000)).padStart(6, '0');
+    const salt = randomBytes(16).toString('hex');
+    const codeHash = createHash('sha256').update(`${salt}:${code}`).digest('hex');
+    const pending = verifications.filter(item => item.email !== email && item.expiresAt > now);
+    pending.push({ email, codeHash, salt, attempts: 0, createdAt: now, expiresAt: now + 15 * 60_000 });
+    await writeJson(emailVerificationsPath, pending);
+    if (!process.env.EMAIL_VERIFICATION_TEST_CODE) {
+      try { await sendVerificationCode(email, code); }
+      catch { await writeJson(emailVerificationsPath, pending.filter(item => item.email !== email)); return send(response, 502, { error: 'Impossible d’envoyer le courriel de validation. Vérifiez la configuration SMTP.' }); }
+    }
+    return send(response, 200, { ok: true, message: 'Code envoyé. Il est valide 15 minutes.' });
+  }
+  if (method === 'PUT' && path === '/api/auth/account') {
+    const input = await body(request);
+    const email = String(input.email || '').trim().toLowerCase();
+    const currentPassword = String(input.currentPassword || '');
+    const newPassword = String(input.newPassword || '');
+    if (!validEmail(email) || !currentPassword || newPassword && newPassword.length < 12) return send(response, 400, { error: 'Adresse courriel invalide ou nouveau mot de passe inférieur à 12 caractères.' });
+    const registry = await getRegistry();
+    const user = registry.users.find(item => item.id === session.userId);
+    if (!user || !await verifyPassword(currentPassword, user)) return send(response, 401, { error: 'Le mot de passe actuel est incorrect.' });
+    if (registry.users.some(item => item.email === email && item.id !== user.id)) return send(response, 409, { error: 'Ce courriel possède déjà un compte.' });
+    if (email !== user.email) {
+      const verifications = await getEmailVerifications();
+      const verificationIndex = verifications.findIndex(item => item.email === email && item.expiresAt > Date.now());
+      const verification = verifications[verificationIndex];
+      if (!verification || verification.codeHash !== createHash('sha256').update(`${verification.salt}:${String(input.code || '')}`).digest('hex')) {
+        if (verification) {
+          verification.attempts = (verification.attempts || 0) + 1;
+          if (verification.attempts >= 5) verifications.splice(verificationIndex, 1);
+          await writeJson(emailVerificationsPath, verifications);
+        }
+        return send(response, 400, { error: 'Code de validation invalide ou expiré.' });
+      }
+      user.email = email;
+      user.emailVerified = true;
+      await writeJson(emailVerificationsPath, verifications.filter(item => item.email !== email));
+    }
+    if (newPassword) Object.assign(user, await hashPassword(newPassword));
+    await writeJson(registryPath, registry);
+    return send(response, 200, { ok: true, user: { email: user.email, role: user.role } });
+  }
 
   if (method === 'POST' && path === '/api/club/contest-organizer') {
     const input = await body(request);

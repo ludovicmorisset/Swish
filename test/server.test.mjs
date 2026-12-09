@@ -46,7 +46,12 @@ test('club registration isolates stores, protects routes and shares only publish
   assert.match(homeMarkup, /app\.html\?connexion=1/);
   const app = await fetch(`${base}/app.html`);
   assert.equal(app.status, 200);
-  assert.match(await app.text(), /id="admin-screen"/);
+  const appMarkup = await app.text();
+  assert.match(appMarkup, /id="admin-screen"/);
+  assert.match(appMarkup, /class="brand" href="\/"/);
+  assert.match(appMarkup, /id="header-logout"/);
+  assert.match(appMarkup, /Gestion du compte/);
+  assert.match(appMarkup, /id="lineup-add-form"/);
   const background = await fetch(`${base}/src/swish_background.jpeg`);
   assert.equal(background.status, 200);
   assert.match(background.headers.get('content-type'), /image\/jpeg/);
@@ -88,6 +93,22 @@ test('club registration isolates stores, protects routes and shares only publish
   const ownerCookie = cookieFrom(register);
   const session = await register.json();
   assert.equal(session.user.role, 'owner');
+  const accountCode = await fetch(`${base}/api/auth/account/verify-email`, {
+    method: 'POST', headers: { cookie: ownerCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ email: 'owner-updated@example.test' })
+  });
+  assert.equal(accountCode.status, 200);
+  const accountUpdate = await fetch(`${base}/api/auth/account`, {
+    method: 'PUT', headers: { cookie: ownerCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ email: 'owner-updated@example.test', code: '123456', currentPassword: 'very-secure-passphrase', newPassword: 'updated-secure-passphrase' })
+  });
+  assert.equal(accountUpdate.status, 200);
+  assert.equal((await accountUpdate.json()).user.email, 'owner-updated@example.test');
+  const updatedLogin = await fetch(`${base}/api/auth/login`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: 'owner-updated@example.test', password: 'updated-secure-passphrase' })
+  });
+  assert.equal(updatedLogin.status, 200);
   assert.equal((await fetch(`${base}/api/store`)).status, 401);
   for (let request = 0; request < 35; request += 1) {
     const response = await fetch(`${base}/api/store`, { headers: { cookie: ownerCookie } });
@@ -115,6 +136,9 @@ test('club registration isolates stores, protects routes and shares only publish
   assert.equal(invalidData.status, 400);
   const memberBranding = await fetch(`${base}/api/club/branding`, { method: 'PUT', headers: { cookie: memberCookie, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Intrusion' }) });
   assert.equal(memberBranding.status, 403);
+  const logout = await fetch(`${base}/api/auth/logout`, { method: 'POST', headers: { cookie: ownerCookie, 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(logout.status, 200);
+  assert.equal((await fetch(`${base}/api/auth/me`, { headers: { cookie: ownerCookie } })).status, 401);
 });
 
 test('contest organizers get isolated, password-protected access to one contest', async t => {
