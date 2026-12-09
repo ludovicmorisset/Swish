@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 
-async function startServer() {
+async function startServer(overrides = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'swish-test-'));
   const port = 20000 + Math.floor(Math.random() * 20000);
-  const child = spawn(process.execPath, ['server.mjs'], { env: { ...process.env, PORT: String(port), DATA_DIR: dataDir, COOKIE_SECURE: 'false', EMAIL_VERIFICATION_TEST_CODE: '123456' }, stdio: 'ignore' });
+  const child = spawn(process.execPath, ['server.mjs'], { env: { ...process.env, PORT: String(port), DATA_DIR: dataDir, COOKIE_SECURE: 'false', EMAIL_VERIFICATION_TEST_CODE: '123456', ALLOW_PUBLIC_REGISTRATION: 'true', ADMIN_EMAIL: '', ADMIN_PASSWORD: '', ...overrides }, stdio: 'ignore' });
   const base = `http://127.0.0.1:${port}`;
   for (let attempt = 0; attempt < 80; attempt += 1) {
     try {
@@ -32,6 +32,33 @@ async function stopServer(server) {
   await once(server.child, 'exit').catch(() => {});
   await rm(server.dataDir, { recursive: true, force: true });
 }
+
+test('public registration can be disabled while club administrators create member accounts', async t => {
+  const server = await startServer({ ALLOW_PUBLIC_REGISTRATION: 'false', ADMIN_EMAIL: 'admin@example.test', ADMIN_PASSWORD: 'secure-admin-password', ADMIN_CLUB_NAME: 'Club Admin' });
+  t.after(() => stopServer(server));
+  const { base } = server;
+  const config = await (await fetch(`${base}/api/config`)).json();
+  assert.equal(config.allowPublicRegistration, false);
+  const verify = await fetch(`${base}/api/auth/verify-email`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'public@example.test' }) });
+  assert.equal(verify.status, 403);
+  const register = await fetch(`${base}/api/auth/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ clubName: 'Public', email: 'public@example.test', password: 'public-secure-password', code: '123456' }) });
+  assert.equal(register.status, 403);
+  const login = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'admin@example.test', password: 'secure-admin-password' }) });
+  assert.equal(login.status, 200);
+  const adminCookie = cookieFrom(login);
+  const me = await (await fetch(`${base}/api/auth/me`, { headers: { cookie: adminCookie } })).json();
+  assert.equal(me.user.role, 'admin');
+  assert.equal(me.club.name, 'Club Admin');
+  const created = await fetch(`${base}/api/club/accounts`, { method: 'POST', headers: { cookie: adminCookie, 'content-type': 'application/json' }, body: JSON.stringify({ email: 'member@example.test', password: 'member-secure-password' }) });
+  assert.equal(created.status, 201);
+  assert.equal((await created.json()).user.role, 'member');
+  const memberLogin = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'member@example.test', password: 'member-secure-password' }) });
+  assert.equal(memberLogin.status, 200);
+  const forbidden = await fetch(`${base}/api/club/accounts`, { method: 'POST', headers: { cookie: cookieFrom(memberLogin), 'content-type': 'application/json' }, body: JSON.stringify({ email: 'other@example.test', password: 'another-secure-password' }) });
+  assert.equal(forbidden.status, 403);
+  const adminBranding = await fetch(`${base}/api/club/branding`, { method: 'PUT', headers: { cookie: adminCookie, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Club Administré' }) });
+  assert.equal(adminBranding.status, 200);
+});
 
 test('club registration isolates stores, protects routes and shares only published scores', async t => {
   const server = await startServer();
@@ -56,7 +83,8 @@ test('club registration isolates stores, protects routes and shares only publish
   assert.match(appMarkup, /Gestion du compte/);
   assert.match(appMarkup, /id="lineup-add-form"/);
   assert.match(appMarkup, /id="admin-login-close">Retour à l’accueil<\/button>/);
-  assert.match(appMarkup, /function closeAdmin\(\)\{location\.assign\(clubSession\?'\/app\.html':'\/'\)\}/);
+  assert.match(appMarkup, /function closeAdmin\(\)\{location\.assign\('\/app\.html'\)\}/);
+  assert.match(appMarkup, /function closeLogin\(\)\{location\.assign\('\/'\)\}/);
   const background = await fetch(`${base}/src/swish_background.jpeg`);
   assert.equal(background.status, 200);
   assert.match(background.headers.get('content-type'), /image\/jpeg/);

@@ -28,6 +28,12 @@ const rateLimits = new Map();
 
 await fs.mkdir(dataRoot, { recursive: true });
 
+const publicRegistrationEnabled = process.env.ALLOW_PUBLIC_REGISTRATION !== 'false';
+const bootstrapAdminEmail = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+const bootstrapAdminPassword = String(process.env.ADMIN_PASSWORD || '');
+if (Boolean(bootstrapAdminEmail) !== Boolean(bootstrapAdminPassword)) throw new Error('Set both ADMIN_EMAIL and ADMIN_PASSWORD to bootstrap the administrator account.');
+const bootstrapAdminClubName = String(process.env.ADMIN_CLUB_NAME || 'Swish').trim().slice(0, 80) || 'Swish';
+
 async function readJson(path, fallback) {
   try { return JSON.parse(await fs.readFile(path, 'utf8')); } catch (error) { if (error.code === 'ENOENT') return fallback; throw error; }
 }
@@ -40,6 +46,33 @@ async function writeJson(path, value) {
 
 async function getRegistry() {
   return readJson(registryPath, { users: [], clubs: [] });
+}
+
+async function ensureBootstrapAdmin() {
+  if (!bootstrapAdminEmail || !bootstrapAdminPassword) return;
+  if (!validEmail(bootstrapAdminEmail) || bootstrapAdminPassword.length < 12) {
+    throw new Error('ADMIN_EMAIL must be valid and ADMIN_PASSWORD must contain at least 12 characters.');
+  }
+  const registry = await getRegistry();
+  let user = registry.users.find(item => item.email === bootstrapAdminEmail);
+  let club = user && registry.clubs.find(item => item.id === user.clubId);
+  let changed = false;
+  if (!club) {
+    club = { id: randomUUID(), name: bootstrapAdminClubName, tagline: '', color: '#347a58', logo: null, createdAt: new Date().toISOString(), inviteHash: null };
+    registry.clubs.push(club);
+    changed = true;
+  }
+  if (!user) {
+    user = { id: randomUUID(), email: bootstrapAdminEmail, emailVerified: true, clubId: club.id, role: 'admin', ...(await hashPassword(bootstrapAdminPassword)) };
+    registry.users.push(user);
+    changed = true;
+  } else {
+    if (user.clubId !== club.id) { user.clubId = club.id; changed = true; }
+    if (user.role !== 'admin') { user.role = 'admin'; changed = true; }
+    if (user.emailVerified !== true) { user.emailVerified = true; changed = true; }
+    if (!user.salt || !user.hash || !await verifyPassword(bootstrapAdminPassword, user)) { Object.assign(user, await hashPassword(bootstrapAdminPassword)); changed = true; }
+  }
+  if (changed) await writeJson(registryPath, registry);
 }
 
 async function getOrganizers() {
@@ -142,14 +175,22 @@ function validEmail(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 }
 
+function canManageClub(user) {
+  return user?.role === 'owner' || user?.role === 'admin';
+}
+
+await ensureBootstrapAdmin();
+
 async function handleApi(request, response, url) {
   if (!allowRequest(request, response)) return;
   const method = request.method;
   const path = url.pathname;
   if (limited(request, response, path)) return;
   if (method === 'GET' && path === '/api/health') return send(response, 200, { status: 'ok' });
+  if (method === 'GET' && path === '/api/config') return send(response, 200, { allowPublicRegistration: publicRegistrationEnabled });
 
   if (method === 'POST' && path === '/api/auth/register') {
+    if (!publicRegistrationEnabled) return send(response, 403, { error: 'La création publique de comptes est désactivée.' });
     const input = await body(request);
     const email = String(input.email || '').trim().toLowerCase();
     const password = String(input.password || '');
@@ -180,6 +221,7 @@ async function handleApi(request, response, url) {
   }
 
   if (method === 'POST' && path === '/api/auth/verify-email') {
+    if (!publicRegistrationEnabled) return send(response, 403, { error: 'La création publique de comptes est désactivée.' });
     const input = await body(request);
     const email = String(input.email || '').trim().toLowerCase();
     if (!validEmail(email)) return send(response, 400, { error: 'Indiquez une adresse courriel valide.' });
@@ -281,6 +323,7 @@ async function handleApi(request, response, url) {
   }
 
   if (method === 'POST' && path === '/api/auth/join') {
+    if (!publicRegistrationEnabled) return send(response, 403, { error: 'La création publique de comptes est désactivée.' });
     const input = await body(request);
     const email = String(input.email || '').trim().toLowerCase();
     const password = String(input.password || '');
@@ -313,6 +356,22 @@ async function handleApi(request, response, url) {
   }
   if (!session) return send(response, 401, { error: 'Connectez-vous à l’espace de votre club pour synchroniser les données.' });
 
+  if (method === 'POST' && path === '/api/club/accounts') {
+    const input = await body(request);
+    const registry = await getRegistry();
+    const administrator = registry.users.find(item => item.id === session.userId);
+    if (!canManageClub(administrator)) return send(response, 403, { error: 'Réservé à un administrateur du club.' });
+    const email = String(input.email || '').trim().toLowerCase();
+    const password = String(input.password || '');
+    if (!validEmail(email) || password.length < 12 || password.length > 1024) return send(response, 400, { error: 'Indiquez un courriel valide et un mot de passe de 12 caractères minimum.' });
+    if (registry.users.some(user => user.email === email)) return send(response, 409, { error: 'Ce courriel possède déjà un compte.' });
+    const club = registry.clubs.find(item => item.id === session.clubId);
+    if (!club) return send(response, 404, { error: 'Espace club introuvable.' });
+    const user = { id: randomUUID(), email, emailVerified: true, clubId: club.id, role: 'member', ...(await hashPassword(password)) };
+    registry.users.push(user);
+    await writeJson(registryPath, registry);
+    return send(response, 201, { user: { email: user.email, role: user.role } });
+  }
   if (method === 'POST' && path === '/api/auth/account/verify-email') {
     const input = await body(request);
     const email = String(input.email || '').trim().toLowerCase();
@@ -373,7 +432,7 @@ async function handleApi(request, response, url) {
     const password = String(input.password || '');
     const registry = await getRegistry();
     const user = registry.users.find(item => item.id === session.userId);
-    if (user?.role !== 'owner') return send(response, 403, { error: 'Réservé au responsable du club.' });
+    if (!canManageClub(user)) return send(response, 403, { error: 'Réservé à un administrateur du club.' });
     if (!/^[a-zA-Z0-9_-]{1,80}$/.test(contestId) || password.length < 12) return send(response, 400, { error: 'Indiquez un concours valide et un mot de passe de 12 caractères minimum.' });
     const store = await readJson(resolve(dataRoot, `${session.clubId}.json`), { contests: [], activeContestId: null });
     if (!store.contests.some(contest => contest.id === contestId)) return send(response, 404, { error: 'Concours introuvable.' });
@@ -414,7 +473,7 @@ async function handleApi(request, response, url) {
     const registry = await getRegistry();
     const club = registry.clubs.find(item => item.id === session.clubId);
     const user = registry.users.find(item => item.id === session.userId);
-    if (user?.role !== 'owner' || !club) return send(response, 403, { error: 'Réservé au responsable du club.' });
+    if (!canManageClub(user) || !club) return send(response, 403, { error: 'Réservé à un administrateur du club.' });
     const name = String(input.name || '').trim().slice(0, 60);
     const tagline = String(input.tagline || '').trim().slice(0, 100);
     const color = /^#[0-9a-fA-F]{6}$/.test(input.color) ? input.color : '#347a58';
@@ -428,7 +487,7 @@ async function handleApi(request, response, url) {
     const registry = await getRegistry();
     const user = registry.users.find(item => item.id === session.userId);
     const club = registry.clubs.find(item => item.id === session.clubId);
-    if (user?.role !== 'owner' || !club) return send(response, 403, { error: 'Réservé au responsable du club.' });
+    if (!canManageClub(user) || !club) return send(response, 403, { error: 'Réservé à un administrateur du club.' });
     club.publicToken = randomBytes(24).toString('base64url');
     club.publicExpiresAt = Date.now() + 30 * 86400_000;
     const store = await readJson(resolve(dataRoot, `${club.id}.json`), { contests: [], activeContestId: null });
@@ -440,7 +499,7 @@ async function handleApi(request, response, url) {
     const registry = await getRegistry();
     const club = registry.clubs.find(item => item.id === session.clubId);
     const user = registry.users.find(item => item.id === session.userId);
-    if (user?.role !== 'owner' || !club) return send(response, 403, { error: 'Réservé au responsable du club.' });
+    if (!canManageClub(user) || !club) return send(response, 403, { error: 'Réservé à un administrateur du club.' });
     const code = randomBytes(18).toString('base64url');
     club.inviteHash = createHash('sha256').update(code).digest('hex');
     club.inviteExpiresAt = Date.now() + 7 * 86400_000;
