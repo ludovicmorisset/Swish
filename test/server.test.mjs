@@ -56,7 +56,7 @@ test('club registration isolates stores, protects routes and shares only publish
   assert.match(appMarkup, /Gestion du compte/);
   assert.match(appMarkup, /id="lineup-add-form"/);
   assert.match(appMarkup, /id="admin-login-close">Retour à l’accueil<\/button>/);
-  assert.match(appMarkup, /function closeAdmin\(\)\{location\.assign\('\/'\)\}/);
+  assert.match(appMarkup, /function closeAdmin\(\)\{location\.assign\(clubSession\?'\/app\.html':'\/'\)\}/);
   const background = await fetch(`${base}/src/swish_background.jpeg`);
   assert.equal(background.status, 200);
   assert.match(background.headers.get('content-type'), /image\/jpeg/);
