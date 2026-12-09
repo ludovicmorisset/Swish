@@ -44,6 +44,9 @@ test('club registration isolates stores, protects routes and shares only publish
   assert.match(homeMarkup, /Présentation <span/);
   assert.match(homeMarkup, /app\.html\?demo=1/);
   assert.match(homeMarkup, /app\.html\?connexion=1/);
+  const adminPage = await fetch(`${base}/administration`);
+  assert.equal(adminPage.status, 200);
+  assert.match(await adminPage.text(), /id="admin-screen"/);
   const app = await fetch(`${base}/app.html`);
   assert.equal(app.status, 200);
   const appMarkup = await app.text();

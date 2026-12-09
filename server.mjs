@@ -470,12 +470,13 @@ const server = createServer(async (request, response) => {
   if (request.method !== 'GET' && request.method !== 'HEAD') return send(response, 405, { error: 'Méthode refusée.' });
   let pathname;
   try { pathname = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname); } catch { response.writeHead(400); return response.end(); }
+  if (pathname === '/administration') pathname = '/app.html';
   if (url.pathname === '/app.html' && url.searchParams.get('connexion') === '1') {
     response.writeHead(302, { location: '/app.html#connexion', 'cache-control': 'no-store' });
     return response.end();
   }
   if (url.pathname === '/' && url.searchParams.has('organizer')) pathname = '/app.html';
-  if (!['/index.html', '/app.html', '/manifest.webmanifest', '/sw.js', '/public.html', '/privacy.html'].includes(pathname) && !pathname.startsWith('/src/')) { response.writeHead(404); return response.end('Not found'); }
+  if (!['/index.html', '/app.html', '/administration', '/manifest.webmanifest', '/sw.js', '/public.html', '/privacy.html'].includes(pathname) && !pathname.startsWith('/src/')) { response.writeHead(404); return response.end('Not found'); }
   const file = resolve(publicRoot, `.${pathname}`);
   const allowedRoot = pathname.startsWith('/src/') ? resolve(publicRoot, 'src') + sep : publicRoot + sep;
   if (file !== publicRoot && !file.startsWith(allowedRoot)) { response.writeHead(403); return response.end(); }
