@@ -6,6 +6,8 @@ services:
     container_name: swish
     init: true
     restart: unless-stopped
+    mem_limit: 512m
+    cpus: 1.0
     expose:
       - "8080"
     read_only: true

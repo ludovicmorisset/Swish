@@ -1,4 +1,4 @@
-const cacheName = 'swish-shell-v6';
+const cacheName = 'swish-shell-v7';
 const assets = ['/', '/index.html', '/app.html', '/manifest.webmanifest', '/src/domain.mjs', '/src/demo.mjs', '/src/basketball.svg', '/src/swish_background.jpeg', '/src/icon-192.png', '/src/icon-512.png', '/src/icon.svg'];
 
 self.addEventListener('install', event => {

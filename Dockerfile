@@ -1,10 +1,11 @@
+# syntax=docker/dockerfile:1.7
 FROM node:22-alpine
 
 ENV NODE_ENV=production PORT=8080 DATA_DIR=/data
 WORKDIR /app
 COPY --chown=node:node package.json package-lock.json ./
-RUN npm ci --omit=dev
-COPY --chown=node:node server.mjs index.html app.html public.html privacy.html manifest.webmanifest sw.js QUICKSTART.md README.md ./
+RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --no-audit --no-fund --ignore-scripts
+COPY --chown=node:node server.mjs index.html app.html public.html privacy.html manifest.webmanifest sw.js ./
 COPY --chown=node:node src/ ./src/
 RUN mkdir /data && chown node:node /data
 USER node
